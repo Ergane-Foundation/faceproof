@@ -109,47 +109,58 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
   }
 
   /**
-   * Frame quality from 0 to 1: the mean of a sharpness score (variance of the
-   * Laplacian, low for blurred frames) and an exposure score (penalizes very
-   * dark or very bright frames). Computed on a 256x256 copy, so the cost does
-   * not depend on camera resolution.
+   * The face box region of [bitmap], expanded by [FACE_REGION_MARGIN] of the
+   * box size on each side and clamped to the frame. The margin keeps a little
+   * context around the face; the box itself keeps the real pixel detail, so
+   * the sharpness part is measured on the face as captured, unlike the
+   * 112x112 aligned crop, which is downscaled and resampled and so smooths
+   * the sharpness numbers away.
    */
-  fun scoreQuality(bitmap: Bitmap): Float {
-    val size = QUALITY_SIZE
-    val scaled = Bitmap.createScaledBitmap(bitmap, size, size, true)
-    val pixels = IntArray(size * size)
-    scaled.getPixels(pixels, 0, size, 0, 0, size, size)
-    if (scaled !== bitmap) scaled.recycle()
-
-    var brightnessSum = 0.0
-    var laplacianSquaredSum = 0.0
-    var count = 0
-    for (y in 1 until size - 1) {
-      val row = y * size
-      for (x in 1 until size - 1) {
-        val c = luma(pixels[row + x])
-        brightnessSum += c
-        val laplacian = 4 * c - luma(pixels[row - size + x]) - luma(pixels[row + size + x]) -
-          luma(pixels[row + x - 1]) - luma(pixels[row + x + 1])
-        laplacianSquaredSum += laplacian * laplacian
-        count++
-      }
-    }
-
-    val meanBrightness = brightnessSum / count
-    val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
-      0.2f
-    } else {
-      (1.0 - abs(meanBrightness - 130.0) / 130.0).toFloat()
-    }
-    val laplacianVariance = laplacianSquaredSum / count
-    // Maps variance to 0..1; 500 is where a frame starts to look sharp.
-    val sharpness = (laplacianVariance / (laplacianVariance + 500.0)).toFloat()
-    return (0.5f * sharpness + 0.5f * exposure).coerceIn(0f, 1f)
+  fun cropFaceRegion(bitmap: Bitmap, face: FaceDetection): Bitmap {
+    val rect = faceRegionRect(face.box, bitmap.width, bitmap.height)
+    val width = rect[2] - rect[0]
+    val height = rect[3] - rect[1]
+    // A degenerate box cannot be cropped; score the whole frame instead.
+    if (width < 1 || height < 1) return bitmap
+    return Bitmap.createBitmap(bitmap, rect[0], rect[1], width, height)
   }
 
-  private fun luma(pixel: Int): Double =
-    0.299 * ((pixel shr 16) and 0xFF) + 0.587 * ((pixel shr 8) and 0xFF) + 0.114 * (pixel and 0xFF)
+  /**
+   * Quality from 0 to 1: the mean of a sharpness score (variance of the
+   * Laplacian, low for blurred frames) and an exposure score (penalizes very
+   * dark or very bright frames).
+   *
+   * Scored on the face region from [cropFaceRegion], not the whole frame: a
+   * dark background must not lower the score of a well-lit face. The score
+   * stays in 0..1, so the `minQuality` cutoff does not change.
+   *
+   * The input is only shrunk, never enlarged: an image smaller than 256 px
+   * on its longest side is scored at its own size. Enlarging a small face
+   * crop blurs it and drops the sharpness part even in good light, so
+   * scoring the face region at a fixed 256 px would fail images the
+   * whole-frame score passed (see ml_prep/compare_quality.py).
+   */
+  fun scoreQuality(bitmap: Bitmap): Float {
+    val scaled = scaledForQuality(bitmap)
+    val pixels = IntArray(scaled.width * scaled.height)
+    scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+    val result = scoreQualityPixels(pixels, scaled.width, scaled.height)
+    if (scaled !== bitmap) scaled.recycle()
+    return result
+  }
+
+  /** Scales [bitmap] down so its longest side is at most [QUALITY_SIZE]. */
+  private fun scaledForQuality(bitmap: Bitmap): Bitmap {
+    val longest = maxOf(bitmap.width, bitmap.height)
+    if (longest <= QUALITY_SIZE) return bitmap
+    val scale = QUALITY_SIZE.toFloat() / longest
+    return Bitmap.createScaledBitmap(
+      bitmap,
+      (bitmap.width * scale).roundToInt().coerceAtLeast(1),
+      (bitmap.height * scale).roundToInt().coerceAtLeast(1),
+      true
+    )
+  }
 
   override fun close() {
     interpreter.close()
@@ -158,5 +169,67 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
   companion object {
     const val INPUT_SIZE = FaceAligner.SIZE
     private const val QUALITY_SIZE = 256
+
+    /** Fraction of the face box size added on each side of the quality region. */
+    const val FACE_REGION_MARGIN = 0.1f
+
+    /**
+     * The quality math on ARGB pixels, row-major, with no Android types, so
+     * it is unit-tested on the JVM (see TFLiteEngineTest). The Python port in
+     * ml_prep/calibrate_threshold.py (`quality_score`) must stay identical.
+     */
+    internal fun scoreQualityPixels(pixels: IntArray, width: Int, height: Int): Float {
+      var brightnessSum = 0.0
+      var laplacianSquaredSum = 0.0
+      var count = 0
+      for (y in 1 until height - 1) {
+        val row = y * width
+        for (x in 1 until width - 1) {
+          val c = luma(pixels[row + x])
+          brightnessSum += c
+          val laplacian = 4 * c - luma(pixels[row - width + x]) - luma(pixels[row + width + x]) -
+            luma(pixels[row + x - 1]) - luma(pixels[row + x + 1])
+          laplacianSquaredSum += laplacian * laplacian
+          count++
+        }
+      }
+      // Too small to have an interior pixel; fail closed.
+      if (count == 0) return 0f
+
+      val meanBrightness = brightnessSum / count
+      val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
+        0.2f
+      } else {
+        (1.0 - abs(meanBrightness - 130.0) / 130.0).toFloat()
+      }
+      val laplacianVariance = laplacianSquaredSum / count
+      // Maps variance to 0..1; 500 is where a frame starts to look sharp.
+      val sharpness = (laplacianVariance / (laplacianVariance + 500.0)).toFloat()
+      return (0.5f * sharpness + 0.5f * exposure).coerceIn(0f, 1f)
+    }
+
+    private fun luma(pixel: Int): Double =
+      0.299 * ((pixel shr 16) and 0xFF) + 0.587 * ((pixel shr 8) and 0xFF) + 0.114 * (pixel and 0xFF)
+
+    /**
+     * Pixel rect of the face box region, expanded by [margin] of the box size
+     * on each side and clamped to the frame. Returns
+     * `[left, top, right, bottom]`. Pure Kotlin, unit-tested on the JVM.
+     * ml_prep/compare_quality.py uses the same margin.
+     */
+    internal fun faceRegionRect(
+      box: FaceBox,
+      frameWidth: Int,
+      frameHeight: Int,
+      margin: Float = FACE_REGION_MARGIN
+    ): IntArray {
+      val mx = box.nw * margin
+      val my = box.nh * margin
+      val left = ((box.nx - mx) * frameWidth).toInt().coerceIn(0, frameWidth)
+      val top = ((box.ny - my) * frameHeight).toInt().coerceIn(0, frameHeight)
+      val right = ((box.nx + box.nw + mx) * frameWidth).toInt().coerceIn(0, frameWidth)
+      val bottom = ((box.ny + box.nh + my) * frameHeight).toInt().coerceIn(0, frameHeight)
+      return intArrayOf(left, top, right, bottom)
+    }
   }
 }

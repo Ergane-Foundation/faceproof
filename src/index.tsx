@@ -43,8 +43,8 @@ export interface InitializeOptions {
    */
   matchThreshold?: number;
   /**
-   * Minimum frame quality score (0..1, blur and exposure) before matching.
-   * Frames below it return POOR_QUALITY. Default 0.5.
+   * Minimum face-region quality score (0..1, blur and exposure) before
+   * matching. Frames below it return POOR_QUALITY. Default 0.5.
    */
   minQuality?: number;
 }
@@ -54,7 +54,9 @@ export interface InitializeOptions {
  * - `NO_FACE`: no usable face was found.
  * - `MULTIPLE_FACES`: several faces were found, none clearly the subject, and no
  *   face box was given (Android).
- * - `POOR_QUALITY`: the frame was too blurred or badly exposed.
+ * - `POOR_QUALITY`: the face region was too blurred or badly exposed.
+ *   `NO_FACE` and `MULTIPLE_FACES` are reported before `POOR_QUALITY`,
+ *   because quality is scored on the face region.
  */
 export type VerifyStatus =
   'MATCH' | 'NO_MATCH' | 'NO_FACE' | 'MULTIPLE_FACES' | 'POOR_QUALITY';
@@ -69,7 +71,7 @@ export interface VerifyResult {
   inferenceMs?: number;
   /** Whole native pipeline time in milliseconds (Android). */
   totalMs?: number;
-  /** Frame quality score 0..1 (Android). */
+  /** Face-region quality score 0..1 (Android). Not set when no face was found. */
   quality?: number;
 }
 

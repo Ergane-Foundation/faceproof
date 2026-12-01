@@ -300,14 +300,28 @@ class MobileFaceNet:
         return v / n if n > 0 else v
 
 
+QUALITY_SIZE = 256
+
+
 def quality_score(img: Image.Image) -> float:
-    """Port of TFLiteEngine.scoreQuality (sharpness and exposure, 0..1)."""
-    size = 256
-    rgb = np.asarray(img.resize((size, size), Image.BILINEAR), dtype=np.float64)
+    """Port of TFLiteEngine.scoreQuality (sharpness and exposure, 0..1).
+
+    The image is only shrunk, never enlarged: an input smaller than 256 px
+    on its longest side is scored at its own size, a larger one is scaled
+    down to fit 256 px. Enlarging a small face crop blurs it and drops the
+    sharpness part even in good light (see ml_prep/compare_quality.py).
+    """
+    if max(img.size) > QUALITY_SIZE:
+        scale = QUALITY_SIZE / max(img.size)
+        img = img.resize((max(1, round(img.size[0] * scale)), max(1, round(img.size[1] * scale))),
+                         Image.BILINEAR)
+    rgb = np.asarray(img, dtype=np.float64)
     luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
     c = luma[1:-1, 1:-1]
     lap = 4 * c - luma[:-2, 1:-1] - luma[2:, 1:-1] - luma[1:-1, :-2] - luma[1:-1, 2:]
-    mean_brightness = c.sum() / (size * size)
+    # Mean over the interior pixels that are actually summed, as in
+    # TFLiteEngine.scoreQuality (not over the full image size).
+    mean_brightness = c.sum() / c.size
     exposure = 0.2 if (mean_brightness < 40 or mean_brightness > 220) else 1 - abs(mean_brightness - 130) / 130
     variance = float((lap * lap).mean())
     sharpness = variance / (variance + 500)

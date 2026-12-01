@@ -12,6 +12,18 @@ versions may contain breaking changes.
   is passed. Enrollment is unchanged. On LFW, 6.3% of pairs are excluded
   instead of 19.6%; accuracy and the recommended threshold (0.54) are
   unchanged.
+- Verification scores frame quality on the face box region (with a 10%
+  margin) instead of the whole frame, so a dark background no longer fails a
+  well-lit face. The score is computed at the region's own size: enlarging a
+  small face crop to 256 px blurs it and drops the sharpness part even in
+  good light. On LFW (12,783 images scored), the face-region score is below
+  the 0.5 cutoff for 21.3% of images, against 47.2% for the whole frame and
+  85.7% for a face region enlarged to 256 px. `NO_FACE` and `MULTIPLE_FACES`
+  now come before `POOR_QUALITY`, and frames with no face report no quality
+  score. The default `minQuality` of 0.5 is unchanged, and enrollment is
+  unchanged. Device measurements on a Galaxy A17 are still to come; the
+  numbers in docs/BENCHMARKS.md are from the old whole-frame score until
+  then.
 
 ## [0.2.0] - not released yet
 
