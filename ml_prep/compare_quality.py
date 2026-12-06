@@ -53,8 +53,10 @@ from PIL import Image
 from calibrate_threshold import (
     CACHE,
     DEFAULT_MIN_QUALITY,
+    FACE_MARGIN,
     MODELS_DIR,
     BlazeFace,
+    face_box_crop,
     load_image,
     load_interpreter,
     prepare_lfw,
@@ -62,28 +64,11 @@ from calibrate_threshold import (
     select_dominant,
 )
 
-FACE_MARGIN = 0.1  # Fraction of the box width/height added on each side.
 QUALITY_SIZE = 256
 
 
-def face_box_crop(img: Image.Image, box: tuple, margin: float = FACE_MARGIN) -> Image.Image:
-    """Crop the face box region, expanded by margin and clamped to the frame.
-
-    box is (nx, ny, nw, nh), normalized to the image. Mirrors the crop the
-    Android change applies before calling scoreQuality.
-    """
-    w, h = img.size
-    nx, ny, nw, nh = box
-    mx, my = nw * margin, nh * margin
-    left = max(0, int((nx - mx) * w))
-    top = max(0, int((ny - my) * h))
-    right = min(w, int((nx + nw + mx) * w))
-    bottom = min(h, int((ny + nh + my) * h))
-    return img.crop((left, top, right, bottom))
-
-
 def quality_score_256(img: Image.Image) -> float:
-    """The old behaviour: the same formula on a copy resized to 256x256.
+    """The face crop resized to 256x256 (not used by the fix).
 
     Kept here only to show why the fix does not do this: enlarging a small
     face crop to 256 px blurs it and drops the sharpness part even in good

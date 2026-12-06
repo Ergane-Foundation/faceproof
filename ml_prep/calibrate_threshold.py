@@ -88,6 +88,7 @@ MAX_SIDE = 720            # FaceproofModule.MAX_SIDE
 DEFAULT_MIN_QUALITY = 0.5
 DOMINANT_MIN_AREA_RATIO = 1.5     # DominantFace.DEFAULT_MIN_AREA_RATIO
 DOMINANT_MAX_CENTER_OFFSET = 0.25 # DominantFace.DEFAULT_MAX_CENTER_OFFSET
+FACE_MARGIN = 0.1                 # TFLiteEngine.FACE_REGION_MARGIN
 
 
 # --- Downloads -------------------------------------------------------------------
@@ -328,6 +329,22 @@ def quality_score(img: Image.Image) -> float:
     return float(min(max(0.5 * sharpness + 0.5 * exposure, 0.0), 1.0))
 
 
+def face_box_crop(img: Image.Image, box: tuple, margin: float = FACE_MARGIN) -> Image.Image:
+    """Crop the face box region, expanded by margin and clamped to the frame.
+
+    box is (nx, ny, nw, nh), normalized to the image. Mirrors
+    TFLiteEngine.cropFaceRegion, which Android applies before scoreQuality.
+    """
+    w, h = img.size
+    nx, ny, nw, nh = box
+    mx, my = nw * margin, nh * margin
+    left = max(0, int((nx - mx) * w))
+    top = max(0, int((ny - my) * h))
+    right = min(w, int((nx + nw + mx) * w))
+    bottom = min(h, int((ny + nh + my) * h))
+    return img.crop((left, top, right, bottom))
+
+
 def load_image(path: Path) -> Image.Image:
     img = Image.open(path).convert("RGB")
     longest = max(img.size)
@@ -403,8 +420,6 @@ def main() -> None:
     start = time.time()
     for i, name in enumerate(names, 1):
         img = load_image(images_dir / name)
-        if quality_score(img) < DEFAULT_MIN_QUALITY:
-            outcome["low_quality"] += 1  # counted only; LFW frames are not excluded for quality
         faces = detector.detect(img)
         if len(faces) == 0:
             outcome["no_face"] += 1
@@ -416,6 +431,11 @@ def main() -> None:
                 continue
             outcome["dominant_selected"] += 1
             faces = [chosen]
+        # Score the face region, as Android does (see compare_quality.py):
+        # counted only, LFW frames are not excluded for quality. Images with
+        # no usable face have no face region to score, so they are not counted.
+        if quality_score(face_box_crop(img, faces[0][0])) < DEFAULT_MIN_QUALITY:
+            outcome["low_quality"] += 1
         crop = embedder.align(img, faces[0][1])
         if crop is None:
             outcome["no_face"] += 1
