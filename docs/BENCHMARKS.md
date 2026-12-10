@@ -133,9 +133,10 @@ pairs.
 | **At the default threshold 0.54** | **FAR 8.11e-5, TAR 93.21%** |
 
 FAR is the false accept rate per comparison of two faces; TAR is the share of
-same-person pairs accepted. 4,864 of the 7,701 LFW images (63%) score below the
-default quality cutoff of 0.5, because they are small (250x250) web JPEGs; they
-were counted but not excluded, so the quality gate does not affect these numbers.
+same-person pairs accepted. 1,729 of the 7,447 LFW images with a usable face
+(23%) score below the default quality cutoff of 0.5 on the face region,
+because they are small (250x250) web JPEGs; they were counted but not
+excluded, so the quality gate does not affect these numbers.
 
 ### Default threshold
 
