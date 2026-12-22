@@ -88,6 +88,7 @@ MAX_SIDE = 720            # FaceproofModule.MAX_SIDE
 DEFAULT_MIN_QUALITY = 0.5
 DOMINANT_MIN_AREA_RATIO = 1.5     # DominantFace.DEFAULT_MIN_AREA_RATIO
 DOMINANT_MAX_CENTER_OFFSET = 0.25 # DominantFace.DEFAULT_MAX_CENTER_OFFSET
+FACE_MARGIN = 0.1                 # TFLiteEngine.FACE_REGION_MARGIN
 
 
 # --- Downloads -------------------------------------------------------------------
@@ -300,18 +301,102 @@ class MobileFaceNet:
         return v / n if n > 0 else v
 
 
-def quality_score(img: Image.Image) -> float:
-    """Port of TFLiteEngine.scoreQuality (sharpness and exposure, 0..1)."""
-    size = 256
-    rgb = np.asarray(img.resize((size, size), Image.BILINEAR), dtype=np.float64)
-    luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+QUALITY_SIZE = 256
+
+
+def _laplacian_variance(luma: np.ndarray) -> float:
+    if luma.shape[0] < 3 or luma.shape[1] < 3:
+        return 0.0
     c = luma[1:-1, 1:-1]
     lap = 4 * c - luma[:-2, 1:-1] - luma[2:, 1:-1] - luma[1:-1, :-2] - luma[1:-1, 2:]
-    mean_brightness = c.sum() / (size * size)
-    exposure = 0.2 if (mean_brightness < 40 or mean_brightness > 220) else 1 - abs(mean_brightness - 130) / 130
-    variance = float((lap * lap).mean())
-    sharpness = variance / (variance + 500)
-    return float(min(max(0.5 * sharpness + 0.5 * exposure, 0.0), 1.0))
+    return float((lap * lap).mean())
+
+
+def _lap_var_at_scale(luma: np.ndarray, factor: int) -> float:
+    h, w = luma.shape[0] // factor, luma.shape[1] // factor
+    if h < 3 or w < 3:
+        return 0.0
+    down = luma[:h * factor, :w * factor].reshape(h, factor, w, factor).mean(axis=(1, 3))
+    return _laplacian_variance(down)
+
+
+def _exposure_plateau(mean: float) -> float:
+    points = [(20.0, 0.50), (30.0, 0.55), (60.0, 0.80),
+              (180.0, 0.80), (220.0, 0.65), (240.0, 0.50)]
+    for (x1, y1), (x2, y2) in zip(points, points[1:]):
+        if x1 <= mean <= x2:
+            return y1 + (y2 - y1) * (mean - x1) / (x2 - x1)
+    return 0.0
+
+
+def quality_components(img: Image.Image) -> dict:
+    """Components of quality_score, for tests and diagnosis."""
+    if max(img.size) > QUALITY_SIZE:
+        scale = QUALITY_SIZE / max(img.size)
+        img = img.resize((max(1, round(img.size[0] * scale)), max(1, round(img.size[1] * scale))),
+                         Image.BILINEAR)
+    if img.size[0] < 12 or img.size[1] < 12:
+        return {"mean_brightness": 0.0, "exposure": 0.0, "sharpness": 0.0, "quality": 0.0,
+                "laplacian_variance": 0.0, "laplacian_variance_2x": 0.0,
+                "laplacian_variance_4x": 0.0}
+    rgb = np.asarray(img, dtype=np.float64)
+    luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    # Mean over the interior pixels, as in TFLiteEngine.scoreQualityPixels.
+    mean_brightness = float(luma[1:-1, 1:-1].mean())
+    variance = _laplacian_variance(luma)
+    variance_2x = _lap_var_at_scale(luma, 2)
+    variance_4x = _lap_var_at_scale(luma, 4)
+    if mean_brightness < 20 or mean_brightness > 240:
+        exposure = sharpness = quality = 0.0
+    else:
+        exposure = _exposure_plateau(mean_brightness)
+        factor = (max(mean_brightness, 30.0) / 130.0) ** 2
+        sharpness = min(
+            variance / (variance + 180.0 * factor),
+            variance_2x / (variance_2x + 850.0 * factor),
+            variance_4x / (variance_4x + 2325.0 * factor),
+        )
+        quality = min(max(0.5 * sharpness + 0.5 * exposure, 0.0), 1.0)
+    return {"mean_brightness": mean_brightness, "exposure": exposure,
+            "sharpness": sharpness, "quality": float(quality),
+            "laplacian_variance": variance, "laplacian_variance_2x": variance_2x,
+            "laplacian_variance_4x": variance_4x}
+
+
+def quality_score(img: Image.Image) -> float:
+    """Port of TFLiteEngine.scoreQuality (sharpness and exposure, 0..1).
+
+    The image is only shrunk, never enlarged: an input smaller than 256 px
+    on its longest side is scored at its own size, a larger one is scaled
+    down to fit 256 px. Enlarging a small face crop blurs it and drops the
+    sharpness part even in good light (see ml_prep/compare_quality.py).
+
+    Exposure is a plateau capped at 0.80 with a hard fail below mean luma
+    20 or above 240. Sharpness is contrast-normalised (reference scaled by
+    (max(mean, 30) / 130) ** 2) and is the minimum over native, 2x and 4x
+    downsampled scales, so sensor noise cannot stand in for detail.
+    """
+    return quality_components(img)["quality"]
+
+
+def face_box_crop(img: Image.Image, box: tuple, margin: float = FACE_MARGIN) -> Image.Image:
+    """Crop the face box region, expanded by margin and clamped to the frame.
+
+    box is (nx, ny, nw, nh), normalized to the image. Mirrors
+    TFLiteEngine.cropFaceRegion, which Android applies before scoreQuality.
+    A degenerate box cannot be cropped; the whole frame is returned, as on
+    Android.
+    """
+    w, h = img.size
+    nx, ny, nw, nh = box
+    mx, my = nw * margin, nh * margin
+    left = min(max(0, int((nx - mx) * w)), w)
+    top = min(max(0, int((ny - my) * h)), h)
+    right = min(max(0, int((nx + nw + mx) * w)), w)
+    bottom = min(max(0, int((ny + nh + my) * h)), h)
+    if right - left < 1 or bottom - top < 1:
+        return img
+    return img.crop((left, top, right, bottom))
 
 
 def load_image(path: Path) -> Image.Image:
@@ -389,8 +474,6 @@ def main() -> None:
     start = time.time()
     for i, name in enumerate(names, 1):
         img = load_image(images_dir / name)
-        if quality_score(img) < DEFAULT_MIN_QUALITY:
-            outcome["low_quality"] += 1  # counted only; LFW frames are not excluded for quality
         faces = detector.detect(img)
         if len(faces) == 0:
             outcome["no_face"] += 1
@@ -402,6 +485,11 @@ def main() -> None:
                 continue
             outcome["dominant_selected"] += 1
             faces = [chosen]
+        # Score the face region, as Android does (see compare_quality.py):
+        # counted only, LFW frames are not excluded for quality. Images with
+        # no usable face have no face region to score, so they are not counted.
+        if quality_score(face_box_crop(img, faces[0][0])) < DEFAULT_MIN_QUALITY:
+            outcome["low_quality"] += 1
         crop = embedder.align(img, faces[0][1])
         if crop is None:
             outcome["no_face"] += 1

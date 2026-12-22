@@ -70,16 +70,16 @@ is in view. Liveness and matching are separate steps, so an app can also run
 ```mermaid
 flowchart TD
   A["base64 JPEG"] --> B["Decode in memory, subsample to at most 720 px, apply EXIF rotation"]
-  B --> C{"Quality score at least minQuality?"}
-  C -- no --> P["POOR_QUALITY"]
-  C -- yes --> D{"Face box given by the app?"}
+  B --> D{"Face box given by the app?"}
   D -- yes --> E2["BlazeFace on a zoomed crop around the box; take the face inside it"]
   D -- no --> E["BlazeFace on the whole frame"]
   E -- "0 faces" --> N["NO_FACE"]
   E -- "2 or more faces, none clearly dominant" --> M["MULTIPLE_FACES"]
-  E -- "1 face, or one clearly dominant face" --> F["Align: eyes, nose and mouth onto the 112x112 template"]
-  E2 -- "found" --> F
+  E -- "1 face, or one clearly dominant face" --> C{"Quality score at least minQuality?"}
+  E2 -- "found" --> C
   E2 -- "none" --> N
+  C -- no --> P["POOR_QUALITY"]
+  C -- yes --> F["Align: eyes, nose and mouth onto the 112x112 template"]
   F --> G["MobileFaceNet: 192 values, L2-normalized"]
   G --> H{"Best cosine similarity at least matchThreshold?"}
   H -- yes --> Y["MATCH"]
@@ -100,9 +100,10 @@ flowchart TD
 | `LivenessEngine` | The experimental landmark blink check. |
 
 **Quality score.** The average of a sharpness score (variance of the Laplacian)
-and an exposure score (penalizes very dark or very bright frames), computed on a
-256x256 copy. It filters out obviously blurred or badly lit frames; it is not a
-face quality model.
+and an exposure score (penalizes very dark or very bright frames), computed on
+the face region: the face box expanded by a 10% margin, shrunk to at most
+256 px and never enlarged. It filters out obviously blurred or badly lit
+faces; it is not a face quality model.
 
 **Alignment.** MobileFaceNet was trained on 112x112 crops in which the eyes,
 nose and mouth sit at fixed positions. The pipeline rotates, scales and shifts

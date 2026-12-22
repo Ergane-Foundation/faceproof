@@ -127,10 +127,6 @@ class FaceproofModule(reactContext: ReactApplicationContext) :
 
     val frame = decodeFrame(base64Image) ?: return@settle finish("NO_FACE")
     try {
-      val quality = e.embedder.scoreQuality(frame)
-      result.putDouble("quality", quality.toDouble())
-      if (quality < minQuality) return@settle finish("POOR_QUALITY")
-
       // BlazeFace always runs, because its keypoints are needed for alignment.
       // An app-provided box only says which face to use.
       val box = readFaceBox(hint)
@@ -142,6 +138,20 @@ class FaceproofModule(reactContext: ReactApplicationContext) :
         if (dominant == null && faces.size > 1) return@settle finish("MULTIPLE_FACES")
         dominant
       } ?: return@settle finish("NO_FACE")
+
+      // Quality is scored on the face region, not the whole frame, so a dark
+      // background does not fail a well-lit face. NO_FACE and MULTIPLE_FACES
+      // therefore come before POOR_QUALITY, and frames with no face report
+      // no quality score.
+      val region = e.embedder.cropFaceRegion(frame, face)
+      val quality = try {
+        e.embedder.scoreQuality(region)
+      } finally {
+        if (region !== frame) region.recycle()
+      }
+      result.putDouble("quality", quality.toDouble())
+      if (quality < minQuality) return@settle finish("POOR_QUALITY")
+
       val aligned = e.embedder.alignFace(frame, face) ?: return@settle finish("NO_FACE")
       val embedding = try {
         e.embedder.embed(aligned)

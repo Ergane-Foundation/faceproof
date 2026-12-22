@@ -78,9 +78,58 @@ The statuses of the other 8 dim-light verifications were not recorded. The two
 that passed had quality 0.50 and 0.53, right at the 0.5 cutoff, while every
 good-light frame scored 0.70 to 0.81; with similarity 0.889 the match itself was
 clear. Quality is a continuous score from 0 to 1 (not rounded or clamped except
-to that range); the app shows it with two decimals. The score is computed on the
-whole frame, so a dark background lowers it even when the face is lit; scoring
-the aligned face instead is an open issue.
+to that range); the app shows it with two decimals. In the 0.2.0 device test
+above, the score was computed on the whole frame, so a dark background lowers
+it even when the face is lit. The unreleased change scores the face region
+instead and recalibrates the formula after the first face-region build
+rejected dim-light faces on the same phone; the re-run below is the
+recalibrated build's device result. The quality constants come from one person and one phone, so
+they do not claim to generalise, including for darker skin, where LFW has
+almost no low-mean faces to validate against. Regions below 12 px fail closed
+(the 4x scale has no interior pixel); at 12 to about 31 px that scale rests on
+a handful of pixels, so scores there can swing either way.
+
+### Face-region quality re-run on a Galaxy A17
+
+Same phone and setup as the 7 Dec comparison: Samsung Galaxy A17, Android 16,
+airplane mode on, ML Kit switch off, one person. The recalibrated build was
+run on 22 Dec 2026; the dim light was as dark as on 7 Dec.
+
+| Light | Main, 7 Dec (whole-frame score) | Face region before recalibration, 7 Dec | Face region recalibrated, 22 Dec |
+|-------|----------------------------------|------------------------------------------|-----------------------------------|
+| Even front light | 10 `MATCH`, similarity 0.623 to 0.915 | 10 `MATCH`, similarity 0.720 to 0.935, plus some non-`MATCH` tries in between that were not counted exactly | 10 `MATCH`, similarity 0.568 to 0.878, quality 0.59 to 0.66 |
+| Dim light | 10 `MATCH`, similarity 0.545 to 0.681 | `POOR_QUALITY` on every try, quality about 0.20 | 10 `MATCH`, similarity 0.565 to 0.745, quality 0.62 to 0.73 |
+
+All 20 recalibrated tries:
+
+| Light | # | Status | Similarity | Quality |
+|-------|---|--------|------------|---------|
+| Even front light | 1 | `MATCH` | 0.878 | 0.59 |
+| Even front light | 2 | `MATCH` | 0.830 | 0.62 |
+| Even front light | 3 | `MATCH` | 0.569 | 0.63 |
+| Even front light | 4 | `MATCH` | 0.713 | 0.60 |
+| Even front light | 5 | `MATCH` | 0.782 | 0.60 |
+| Even front light | 6 | `MATCH` | 0.667 | 0.62 |
+| Even front light | 7 | `MATCH` | 0.775 | 0.63 |
+| Even front light | 8 | `MATCH` | 0.800 | 0.66 |
+| Even front light | 9 | `MATCH` | 0.815 | 0.61 |
+| Even front light | 10 | `MATCH` | 0.568 | 0.62 |
+| Dim light | 1 | `MATCH` | 0.713 | 0.66 |
+| Dim light | 2 | `MATCH` | 0.698 | 0.65 |
+| Dim light | 3 | `MATCH` | 0.745 | 0.62 |
+| Dim light | 4 | `MATCH` | 0.740 | 0.65 |
+| Dim light | 5 | `MATCH` | 0.566 | 0.65 |
+| Dim light | 6 | `MATCH` | 0.712 | 0.63 |
+| Dim light | 7 | `MATCH` | 0.724 | 0.64 |
+| Dim light | 8 | `MATCH` | 0.628 | 0.73 |
+| Dim light | 9 | `MATCH` | 0.680 | 0.70 |
+| Dim light | 10 | `MATCH` | 0.565 | 0.65 |
+
+Quality sits in a narrow band (0.59 to 0.73) in both light conditions because
+exposure is capped at 0.80, so in practice the gate is mostly a sharpness
+check and a score around 0.6 is not borderline. The lowest similarities
+(0.565 to 0.569, against the 0.54 threshold) are the matcher, not the quality
+gate; main showed the same range on 7 Dec.
 
 To contribute a measurement: build the example app in release mode, enroll one
 person, run 10 verifications in normal indoor light, and report the median and
@@ -133,9 +182,11 @@ pairs.
 | **At the default threshold 0.54** | **FAR 8.11e-5, TAR 93.21%** |
 
 FAR is the false accept rate per comparison of two faces; TAR is the share of
-same-person pairs accepted. 4,864 of the 7,701 LFW images (63%) score below the
-default quality cutoff of 0.5, because they are small (250x250) web JPEGs; they
-were counted but not excluded, so the quality gate does not affect these numbers.
+same-person pairs accepted. 1,729 of the 7,447 LFW images with a usable face
+(23%) scored below the default quality cutoff of 0.5 on the face region
+under the pre-recalibration formula,
+because they are small (250x250) web JPEGs; they were counted but not
+excluded, so the quality gate does not affect these numbers.
 
 ### Default threshold
 
