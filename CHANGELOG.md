@@ -37,11 +37,13 @@ versions may contain breaking changes.
   the Galaxy A17 showed phone variances in the same range as LFW, not
   lower, so the references are not halved for phone-scale crops;
   radius-2 blur with sigma-2 luma noise passes about 10% of LFW crops
-  at these references. A device
-  re-run of the same even/dim tries is still to come; the numbers in
-  docs/BENCHMARKS.md are from the old whole-frame score until then, and
-  the fitted constants come from one person and one phone and do not
-  claim to generalise.
+  at these references. On the Galaxy A17 re-run (Android 16, ML Kit
+  switch off, one person), all 20 tries matched: 10 in even front light
+  (quality 0.59 to 0.66) and 10 in dim light as dark as the earlier
+  failing run (quality 0.62 to 0.73), with no `POOR_QUALITY`;
+  docs/BENCHMARKS.md lists every try beside the 7 Dec numbers. The
+  fitted constants come from one person and one phone and do not claim
+  to generalise.
 
 ## [0.2.0] - not released yet
 

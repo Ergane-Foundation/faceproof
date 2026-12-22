@@ -8,6 +8,55 @@ import org.junit.Test
 
 class TFLiteEngineTest {
 
+  /** Components of the pre-recalibration formula, for comparison in tests. */
+  private data class LegacyQualityComponents(
+    val meanBrightness: Double,
+    val exposure: Double,
+    val sharpness: Double,
+    val quality: Double
+  )
+
+  /**
+   * The pre-recalibration formula, kept only in tests so exposure and
+   * sharpness can be printed separately for the dim-light regression.
+   * Production scoring uses only the recalibrated formula.
+   */
+  private fun legacyQualityComponents(
+    pixels: IntArray,
+    width: Int,
+    height: Int
+  ): LegacyQualityComponents {
+    val luma = DoubleArray(width * height) {
+      val pixel = pixels[it]
+      0.299 * ((pixel shr 16) and 0xFF) +
+        0.587 * ((pixel shr 8) and 0xFF) +
+        0.114 * (pixel and 0xFF)
+    }
+    var brightnessSum = 0.0
+    var laplacianSum = 0.0
+    var count = 0
+    for (y in 1 until height - 1) {
+      for (x in 1 until width - 1) {
+        val i = y * width + x
+        brightnessSum += luma[i]
+        val laplacian = 4 * luma[i] - luma[i - width] - luma[i + width] -
+          luma[i - 1] - luma[i + 1]
+        laplacianSum += laplacian * laplacian
+        count++
+      }
+    }
+    val meanBrightness = brightnessSum / count
+    val variance = laplacianSum / count
+    val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
+      0.2
+    } else {
+      1.0 - kotlin.math.abs(meanBrightness - 130.0) / 130.0
+    }
+    val sharpness = variance / (variance + 500.0)
+    val quality = (0.5 * sharpness + 0.5 * exposure).coerceIn(0.0, 1.0)
+    return LegacyQualityComponents(meanBrightness, exposure, sharpness, quality)
+  }
+
   /** ARGB pixels of a synthetic image, from a luma value per pixel. */
   private fun pixels(width: Int, height: Int, lumaAt: (x: Int, y: Int) -> Int): IntArray {
     return IntArray(width * height) { i ->
@@ -48,7 +97,7 @@ class TFLiteEngineTest {
     // regression: under the old formula exposure is pinned to 0.2 by the
     // mean < 40 cliff, so quality is about 0.22 however usable the face.
     val dark = pixels(126, 126) { x, y -> 30 + ((x / 4 + y / 4) % 2) * 10 }
-    val old = TFLiteEngine.legacyQualityComponents(dark, 126, 126)
+    val old = legacyQualityComponents(dark, 126, 126)
     val new = TFLiteEngine.analyzeQualityPixels(dark, 126, 126)
     println(
       "dark low-contrast: mean=${old.meanBrightness} " +
@@ -62,7 +111,7 @@ class TFLiteEngineTest {
     // The other way to reach about 0.20: mean about 50 (no cliff) with
     // very low sharpness, as ISP denoising of dim skin would produce.
     val soft = pixels(126, 126) { x, y -> 47 + ((x / 8 + y / 8) % 2) * 6 }
-    val oldSoft = TFLiteEngine.legacyQualityComponents(soft, 126, 126)
+    val oldSoft = legacyQualityComponents(soft, 126, 126)
     val newSoft = TFLiteEngine.analyzeQualityPixels(soft, 126, 126)
     println(
       "mean-50 soft: mean=${oldSoft.meanBrightness} " +

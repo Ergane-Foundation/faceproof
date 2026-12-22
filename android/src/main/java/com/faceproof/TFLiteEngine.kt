@@ -141,8 +141,10 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
    *
    * Exposure is a plateau, not a cliff: a dim but usable face is not
    * rejected for brightness alone, while a region with mean luma below 20
-   * or above 240 fails outright. Sharpness is contrast-normalised, so dim
-   * light is not punished twice (Laplacian variance scales with contrast
+   * or above 240 fails outright. Exposure is capped at 0.80, so a quality
+   * score around 0.6 is normal for a usable face and does not mean
+   * "borderline"; in practice the gate is mostly a sharpness check.
+   * Sharpness is contrast-normalised, so dim light is not punished twice (Laplacian variance scales with contrast
    * squared), and is the minimum over the native, 2x and 4x downsampled
    * scales, so sensor noise, which downsampling averages away, cannot
    * stand in for facial detail.
@@ -203,20 +205,10 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
 
     internal fun analyzeQualityPixels(pixels: IntArray, width: Int, height: Int): QualityComponents {
       val luma = DoubleArray(width * height) { luma(pixels[it]) }
-      return analyzeLuma(luma, width, height, legacy = false)
+      return analyzeLuma(luma, width, height)
     }
 
-    /**
-     * The pre-recalibration formula, kept only so tests can print exposure
-     * and sharpness separately for the dim-light regression (see
-     * TFLiteEngineTest.darkLowContrastComponents). Not used for scoring.
-     */
-    internal fun legacyQualityComponents(pixels: IntArray, width: Int, height: Int): QualityComponents {
-      val luma = DoubleArray(width * height) { luma(pixels[it]) }
-      return analyzeLuma(luma, width, height, legacy = true)
-    }
-
-    private fun analyzeLuma(luma: DoubleArray, width: Int, height: Int, legacy: Boolean): QualityComponents {
+    private fun analyzeLuma(luma: DoubleArray, width: Int, height: Int): QualityComponents {
       // Too small to have an interior pixel at every scale; fail closed.
       if (width < 12 || height < 12) {
         return QualityComponents(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -233,18 +225,6 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
       val variance = laplacianVariance(luma, width, height)
       val variance2x = lapVarAtScale(luma, width, height, 2)
       val variance4x = lapVarAtScale(luma, width, height, 4)
-      if (legacy) {
-        val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
-          0.2
-        } else {
-          1.0 - kotlin.math.abs(meanBrightness - 130.0) / 130.0
-        }
-        val sharpness = variance / (variance + 500.0)
-        val quality = (0.5 * sharpness + 0.5 * exposure).coerceIn(0.0, 1.0)
-        return QualityComponents(
-          meanBrightness, exposure, sharpness, quality, variance, variance2x, variance4x
-        )
-      }
       // Very dark or blown-out regions fail outright.
       if (meanBrightness < 20.0 || meanBrightness > 240.0) {
         return QualityComponents(
