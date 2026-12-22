@@ -71,7 +71,10 @@ export interface VerifyResult {
   inferenceMs?: number;
   /** Whole native pipeline time in milliseconds (Android). */
   totalMs?: number;
-  /** Face-region quality score 0..1 (Android). Not set when no face was found. */
+  /** Face-region quality score 0..1 (Android). Set once a face is detected
+   * and scored, so it is present on `POOR_QUALITY` and on `NO_FACE` when
+   * alignment fails after scoring; absent when no face is detected or
+   * several faces are found (`MULTIPLE_FACES`). */
   quality?: number;
 }
 

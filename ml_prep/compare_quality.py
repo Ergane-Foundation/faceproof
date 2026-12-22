@@ -8,12 +8,14 @@ background lowers the score even when the face itself is well lit. The fix
 scores the face box region instead. Before touching Android, this script
 checks on LFW whether that change keeps good images passing:
 
-  1. whole-frame:   quality_score(img), the current behaviour.
-  2. face-region:    quality_score(face box crop), the same formula on the
-                     crop (the crop is resized to 256x256, as scoreQuality
-                     does on Android). The box is expanded by a 10% margin
-                     on each side and clamped to the frame.
-  3. face-native:    quality_score on the crop at its own size, only
+  1. whole-frame:   the old whole-frame behaviour (main): the frame
+                     squashed to 256x256 and scored with the old formula,
+                     frozen below as quality_score_old_256.
+  2. face-region:    the old formula on the crop resized to 256x256. The
+                     box is expanded by a 10% margin on each side and
+                     clamped to the frame.
+  3. face-native:    quality_score (the recalibrated formula) on the crop
+                     at its own size, only
                      shrinking when the crop is larger than 256 px, never
                      enlarging it. A face box is often smaller than 256 px,
                      so enlarging it to 256 blurs it and can drop the
@@ -67,8 +69,11 @@ from calibrate_threshold import (
 QUALITY_SIZE = 256
 
 
-def quality_score_256(img: Image.Image) -> float:
-    """The face crop resized to 256x256 (not used by the fix).
+def quality_score_old_256(img: Image.Image) -> float:
+    """Old formula on the image squashed to 256x256 (frozen baseline).
+
+    This is main's whole-frame behaviour, and, applied to a face crop, the
+    enlarged-crop variant the fix does not use.
 
     Kept here only to show why the fix does not do this: enlarging a small
     face crop to 256 px blurs it and drops the sharpness part even in good
@@ -116,8 +121,8 @@ def main() -> None:
         box = faces[0][0]
         box_widths.append(box[2] * img.size[0])
         crop = face_box_crop(img, box)
-        whole.append(quality_score(img))
-        face256.append(quality_score_256(crop))
+        whole.append(quality_score_old_256(img))
+        face256.append(quality_score_old_256(crop))
         face_native.append(quality_score(crop))
         if i % 500 == 0:
             print(f"  {i}/{len(names)} images, {time.time() - start:.0f} s")

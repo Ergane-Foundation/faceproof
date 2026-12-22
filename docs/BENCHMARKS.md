@@ -79,8 +79,14 @@ that passed had quality 0.50 and 0.53, right at the 0.5 cutoff, while every
 good-light frame scored 0.70 to 0.81; with similarity 0.889 the match itself was
 clear. Quality is a continuous score from 0 to 1 (not rounded or clamped except
 to that range); the app shows it with two decimals. The score is computed on the
-whole frame, so a dark background lowers it even when the face is lit; scoring
-the aligned face instead is an open issue.
+whole frame, so a dark background lowers it even when the face is lit.
+Scoring the face region instead is implemented in the unreleased change
+above; its device numbers are still to come, and the quality constants
+come from one person and one phone, so they do not claim to generalise,
+including for darker skin, where LFW has almost no low-mean faces to
+validate against. Regions below 12 px fail closed (the 4x scale has no
+interior pixel); at 12 to about 31 px that scale rests on a handful of
+pixels, so scores there can swing either way.
 
 To contribute a measurement: build the example app in release mode, enroll one
 person, run 10 verifications in normal indoor light, and report the median and
@@ -134,7 +140,8 @@ pairs.
 
 FAR is the false accept rate per comparison of two faces; TAR is the share of
 same-person pairs accepted. 1,729 of the 7,447 LFW images with a usable face
-(23%) score below the default quality cutoff of 0.5 on the face region,
+(23%) scored below the default quality cutoff of 0.5 on the face region
+under the pre-recalibration formula,
 because they are small (250x250) web JPEGs; they were counted but not
 excluded, so the quality gate does not affect these numbers.
 

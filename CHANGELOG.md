@@ -17,13 +17,31 @@ versions may contain breaking changes.
   well-lit face. The score is computed at the region's own size: enlarging a
   small face crop to 256 px blurs it and drops the sharpness part even in
   good light. On LFW (12,783 images scored), the face-region score is below
-  the 0.5 cutoff for 21.3% of images, against 47.2% for the whole frame and
+  the 0.5 cutoff for 21.3% of images, against 62.3% for the old whole-frame
+  score (frame squashed to 256x256) and
   85.7% for a face region enlarged to 256 px. `NO_FACE` and `MULTIPLE_FACES`
   now come before `POOR_QUALITY`, and frames with no face report no quality
   score. The default `minQuality` of 0.5 is unchanged, and enrollment is
-  unchanged. Device measurements on a Galaxy A17 are still to come; the
-  numbers in docs/BENCHMARKS.md are from the old whole-frame score until
-  then.
+  unchanged. Device measurements on a Galaxy A17 showed the face-region
+  score rejecting dim-light faces the whole-frame score passed (quality
+  about 0.20), so the formula is recalibrated: exposure is a plateau
+  capped at 0.80 with a hard fail below mean luma 20 or above 240, and
+  sharpness is contrast-normalised and taken as the minimum over native,
+  2x and 4x downsampled scales so sensor noise cannot stand in for
+  detail. Blurred, very dark and blown-out regions still fail. On LFW the
+  good images still pass: the recalibrated face-region score is below
+  0.5 for 1.2% of images (mean 0.657), beside 99.97% rejection of
+  radius-2 blurred crops; that 1.2% alone says nothing about blur or
+  noise separation. The sharpness references (180/850/2325 at native,
+  2x and 4x scales) are the LFW-fitted values: device debug lines from
+  the Galaxy A17 showed phone variances in the same range as LFW, not
+  lower, so the references are not halved for phone-scale crops;
+  radius-2 blur with sigma-2 luma noise passes about 10% of LFW crops
+  at these references. A device
+  re-run of the same even/dim tries is still to come; the numbers in
+  docs/BENCHMARKS.md are from the old whole-frame score until then, and
+  the fitted constants come from one person and one phone and do not
+  claim to generalise.
 
 ## [0.2.0] - not released yet
 

@@ -12,7 +12,6 @@ import org.tensorflow.lite.Tensor
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -139,6 +138,14 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
    * crop blurs it and drops the sharpness part even in good light, so
    * scoring the face region at a fixed 256 px would fail images the
    * whole-frame score passed (see ml_prep/compare_quality.py).
+   *
+   * Exposure is a plateau, not a cliff: a dim but usable face is not
+   * rejected for brightness alone, while a region with mean luma below 20
+   * or above 240 fails outright. Sharpness is contrast-normalised, so dim
+   * light is not punished twice (Laplacian variance scales with contrast
+   * squared), and is the minimum over the native, 2x and 4x downsampled
+   * scales, so sensor noise, which downsampling averages away, cannot
+   * stand in for facial detail.
    */
   fun scoreQuality(bitmap: Bitmap): Float {
     val scaled = scaledForQuality(bitmap)
@@ -173,39 +180,143 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
     /** Fraction of the face box size added on each side of the quality region. */
     const val FACE_REGION_MARGIN = 0.1f
 
+    /** Components of the quality score, for tests and diagnosis. */
+    internal data class QualityComponents(
+      val meanBrightness: Double,
+      val exposure: Double,
+      val sharpness: Double,
+      val quality: Double,
+      val laplacianVariance: Double,
+      val laplacianVariance2x: Double,
+      val laplacianVariance4x: Double
+    )
+
     /**
      * The quality math on ARGB pixels, row-major, with no Android types, so
      * it is unit-tested on the JVM (see TFLiteEngineTest). The Python port in
      * ml_prep/calibrate_threshold.py (`quality_score`) must stay identical.
+     * Golden parity tests cover this pixel formula only; Android Bitmap
+     * scaling and PIL scaling are not covered by JVM tests.
      */
-    internal fun scoreQualityPixels(pixels: IntArray, width: Int, height: Int): Float {
+    internal fun scoreQualityPixels(pixels: IntArray, width: Int, height: Int): Float =
+      analyzeQualityPixels(pixels, width, height).quality.toFloat()
+
+    internal fun analyzeQualityPixels(pixels: IntArray, width: Int, height: Int): QualityComponents {
+      val luma = DoubleArray(width * height) { luma(pixels[it]) }
+      return analyzeLuma(luma, width, height, legacy = false)
+    }
+
+    /**
+     * The pre-recalibration formula, kept only so tests can print exposure
+     * and sharpness separately for the dim-light regression (see
+     * TFLiteEngineTest.darkLowContrastComponents). Not used for scoring.
+     */
+    internal fun legacyQualityComponents(pixels: IntArray, width: Int, height: Int): QualityComponents {
+      val luma = DoubleArray(width * height) { luma(pixels[it]) }
+      return analyzeLuma(luma, width, height, legacy = true)
+    }
+
+    private fun analyzeLuma(luma: DoubleArray, width: Int, height: Int, legacy: Boolean): QualityComponents {
+      // Too small to have an interior pixel at every scale; fail closed.
+      if (width < 12 || height < 12) {
+        return QualityComponents(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+      }
       var brightnessSum = 0.0
-      var laplacianSquaredSum = 0.0
+      var count = 0
+      for (y in 1 until height - 1) {
+        for (x in 1 until width - 1) {
+          brightnessSum += luma[y * width + x]
+          count++
+        }
+      }
+      val meanBrightness = brightnessSum / count
+      val variance = laplacianVariance(luma, width, height)
+      val variance2x = lapVarAtScale(luma, width, height, 2)
+      val variance4x = lapVarAtScale(luma, width, height, 4)
+      if (legacy) {
+        val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
+          0.2
+        } else {
+          1.0 - kotlin.math.abs(meanBrightness - 130.0) / 130.0
+        }
+        val sharpness = variance / (variance + 500.0)
+        val quality = (0.5 * sharpness + 0.5 * exposure).coerceIn(0.0, 1.0)
+        return QualityComponents(
+          meanBrightness, exposure, sharpness, quality, variance, variance2x, variance4x
+        )
+      }
+      // Very dark or blown-out regions fail outright.
+      if (meanBrightness < 20.0 || meanBrightness > 240.0) {
+        return QualityComponents(
+          meanBrightness, 0.0, 0.0, 0.0, variance, variance2x, variance4x
+        )
+      }
+      val exposure = exposurePlateau(meanBrightness)
+      // Contrast normalisation: variance scales with contrast squared, so
+      // the reference scales with mean brightness squared. The mean is
+      // capped below at 30 so the factor cannot explode in the dark.
+      val normMean = maxOf(meanBrightness, 30.0)
+      val factor = (normMean / 130.0) * (normMean / 130.0)
+      val sharpness = minOf(
+        variance / (variance + 180.0 * factor),
+        variance2x / (variance2x + 850.0 * factor),
+        variance4x / (variance4x + 2325.0 * factor)
+      )
+      val quality = (0.5 * sharpness + 0.5 * exposure).coerceIn(0.0, 1.0)
+      return QualityComponents(
+        meanBrightness, exposure, sharpness, quality, variance, variance2x, variance4x
+      )
+    }
+
+    /** Piecewise-linear exposure plateau, capped at 0.80. */
+    private fun exposurePlateau(mean: Double): Double {
+      val points = arrayOf(
+        20.0 to 0.50, 30.0 to 0.55, 60.0 to 0.80,
+        180.0 to 0.80, 220.0 to 0.65, 240.0 to 0.50
+      )
+      for (i in 0 until points.size - 1) {
+        val (x1, y1) = points[i]
+        val (x2, y2) = points[i + 1]
+        if (mean in x1..x2) return y1 + (y2 - y1) * (mean - x1) / (x2 - x1)
+      }
+      return 0.0
+    }
+
+    /** Mean squared Laplacian over the interior pixels. */
+    private fun laplacianVariance(luma: DoubleArray, width: Int, height: Int): Double {
+      if (width < 3 || height < 3) return 0.0
+      var sum = 0.0
       var count = 0
       for (y in 1 until height - 1) {
         val row = y * width
         for (x in 1 until width - 1) {
-          val c = luma(pixels[row + x])
-          brightnessSum += c
-          val laplacian = 4 * c - luma(pixels[row - width + x]) - luma(pixels[row + width + x]) -
-            luma(pixels[row + x - 1]) - luma(pixels[row + x + 1])
-          laplacianSquaredSum += laplacian * laplacian
+          val laplacian = 4 * luma[row + x] - luma[row - width + x] - luma[row + width + x] -
+            luma[row + x - 1] - luma[row + x + 1]
+          sum += laplacian * laplacian
           count++
         }
       }
-      // Too small to have an interior pixel; fail closed.
-      if (count == 0) return 0f
+      return sum / count
+    }
 
-      val meanBrightness = brightnessSum / count
-      val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
-        0.2f
-      } else {
-        (1.0 - abs(meanBrightness - 130.0) / 130.0).toFloat()
+    /** Laplacian variance after box-downsampling luma by [factor]. */
+    private fun lapVarAtScale(luma: DoubleArray, width: Int, height: Int, factor: Int): Double {
+      val w = width / factor
+      val h = height / factor
+      if (w < 3 || h < 3) return 0.0
+      val down = DoubleArray(w * h)
+      for (y in 0 until h) {
+        for (x in 0 until w) {
+          var sum = 0.0
+          for (dy in 0 until factor) {
+            for (dx in 0 until factor) {
+              sum += luma[(y * factor + dy) * width + x * factor + dx]
+            }
+          }
+          down[y * w + x] = sum / (factor * factor)
+        }
       }
-      val laplacianVariance = laplacianSquaredSum / count
-      // Maps variance to 0..1; 500 is where a frame starts to look sharp.
-      val sharpness = (laplacianVariance / (laplacianVariance + 500.0)).toFloat()
-      return (0.5f * sharpness + 0.5f * exposure).coerceIn(0f, 1f)
+      return laplacianVariance(down, w, h)
     }
 
     private fun luma(pixel: Int): Double =
