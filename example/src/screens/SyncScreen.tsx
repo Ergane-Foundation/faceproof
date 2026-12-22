@@ -23,6 +23,12 @@ type Props = {
 
 type ServerResult = { id: string; status: string };
 
+// The reference backend accepts up to 500 records per request
+// (MAX_RECORDS_PER_REQUEST). Upload in smaller batches so a weak network
+// loses less work per failure and each request stays well inside the
+// backend's 10s timeout.
+const SYNC_BATCH_SIZE = 100;
+
 /**
  * Uploads queued attendance records to a self-hosted backend
  * (backend/template.yaml). Endpoint and token live only in memory for this
@@ -61,43 +67,58 @@ export default function SyncScreen({ navigate }: Props) {
     async (toSync: AttendanceRecord[]) => {
       if (toSync.length === 0 || !configured) return;
       setSyncing(true);
+      let uploaded = 0;
       try {
-        const response = await fetch(endpoint.trim(), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token.trim()}`,
-          },
-          body: JSON.stringify({ records: toSync }),
-        });
-        if (!response.ok) {
-          throw new Error(`Server returned ${response.status}.`);
+        // Batches go one at a time, not in parallel: the backend API is
+        // rate limited (10 req/s, burst 20), and a failure part-way
+        // through keeps the batches that already synced.
+        for (
+          let offset = 0;
+          offset < toSync.length;
+          offset += SYNC_BATCH_SIZE
+        ) {
+          const batch = toSync.slice(offset, offset + SYNC_BATCH_SIZE);
+          const response = await fetch(endpoint.trim(), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token.trim()}`,
+            },
+            body: JSON.stringify({ records: batch }),
+          });
+          if (!response.ok) {
+            throw new Error(`Server returned ${response.status}.`);
+          }
+          const body = await response.json();
+          const results: ServerResult[] = Array.isArray(body?.results)
+            ? body.results
+            : [];
+          // Only records the server confirmed are marked synced and
+          // purged. Anything else stays pending and is retried next time.
+          const accepted = results
+            .filter((r) => r.status === 'stored' || r.status === 'duplicate')
+            .map((r) => r.id);
+          if (accepted.length > 0) {
+            await BiometricSDK.markSynced(accepted);
+            await BiometricSDK.purgeSyncedRecords();
+          }
+          uploaded += accepted.length;
         }
-        const body = await response.json();
-        const results: ServerResult[] = Array.isArray(body?.results)
-          ? body.results
-          : [];
-        // Only records the server confirmed are marked synced and purged.
-        // Anything else stays pending and is retried next time.
-        const accepted = results
-          .filter((r) => r.status === 'stored' || r.status === 'duplicate')
-          .map((r) => r.id);
-        if (accepted.length > 0) {
-          await BiometricSDK.markSynced(accepted);
-          await BiometricSDK.purgeSyncedRecords();
-        }
-        const failed = toSync.length - accepted.length;
+        const failed = toSync.length - uploaded;
         Alert.alert(
           failed > 0 ? 'Synced with errors' : 'Synced',
-          `${accepted.length} of ${toSync.length} record(s) uploaded and removed from the device.` +
+          `${uploaded} of ${toSync.length} record(s) uploaded and removed from the device.` +
             (failed > 0 ? ` ${failed} will be retried.` : '')
         );
-        await refresh();
       } catch (e: any) {
-        Alert.alert('Sync failed', e?.message ?? 'Unknown error.');
-      } finally {
-        setSyncing(false);
+        Alert.alert(
+          'Sync failed',
+          `${uploaded} of ${toSync.length} record(s) uploaded before the failure. ` +
+            (e?.message ?? 'Unknown error.')
+        );
       }
+      await refresh();
+      setSyncing(false);
     },
     [configured, endpoint, token, refresh]
   );
