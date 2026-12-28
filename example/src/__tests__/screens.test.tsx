@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReactNode } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Alert } from 'react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react-native';
 
 // Native-only packages. The camera never mounts in these tests because no
 // device is returned, so only the hooks need stubs. The permission object is
@@ -36,11 +43,14 @@ jest.mock('faceproof', () => ({
   ...jest.requireActual('faceproof'),
   BiometricSDK: {
     getPendingRecords: jest.fn(async () => []),
+    markSynced: jest.fn(async () => true),
+    purgeSyncedRecords: jest.fn(async () => true),
     // Always index 0: picks blink, then smile.
     createSecureRandomInt: jest.fn(async () => () => 0),
   },
 }));
 
+import { BiometricSDK, type AttendanceRecord } from 'faceproof';
 import { ThemeProvider } from '../ThemeContext';
 import { FaceCamera } from '../FaceCamera';
 import MenuScreen from '../screens/MenuScreen';
@@ -168,6 +178,72 @@ describe('EnrollScreen', () => {
 });
 
 describe('SyncScreen', () => {
+  const mockSDK = BiometricSDK as unknown as {
+    getPendingRecords: jest.Mock;
+    markSynced: jest.Mock;
+    purgeSyncedRecords: jest.Mock;
+  };
+  const originalFetch = globalThis.fetch;
+  let alertSpy: jest.SpyInstance;
+
+  const makeRecords = (count: number): AttendanceRecord[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `record-${i}`,
+      workerId: `worker-${i}`,
+      timestamp: 1_700_000_000_000 + i,
+      confidence: 0.9,
+      deviceId: 'device-1',
+      signature: 'signature',
+    }));
+
+  const okResponse = (results: { id: string; status: string }[]) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ results }),
+  });
+
+  // The server confirms every record it was sent.
+  const storedResponse = (_url: string, init: { body: string }) => {
+    const { records } = JSON.parse(init.body);
+    return Promise.resolve(
+      okResponse(
+        records.map((r: AttendanceRecord) => ({
+          id: r.id,
+          status: 'stored',
+        }))
+      )
+    );
+  };
+
+  const renderAndSync = async (records: AttendanceRecord[]) => {
+    mockSDK.getPendingRecords.mockResolvedValue(records);
+    render(<SyncScreen navigate={jest.fn()} />, { wrapper: Wrapper });
+    fireEvent.changeText(
+      screen.getByPlaceholderText(
+        'https://<api-id>.execute-api.<region>.amazonaws.com/sync'
+      ),
+      'https://example.com/sync'
+    );
+    fireEvent.changeText(screen.getByPlaceholderText('Access token'), 'token');
+    fireEvent.press(
+      await screen.findByRole('button', {
+        name: `Sync ${records.length} record(s)`,
+      })
+    );
+  };
+
+  beforeEach(() => {
+    alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    alertSpy.mockRestore();
+    globalThis.fetch = originalFetch;
+    mockSDK.getPendingRecords.mockReset().mockResolvedValue([]);
+    mockSDK.markSynced.mockClear();
+    mockSDK.purgeSyncedRecords.mockClear();
+  });
+
   it('announces the sync button as disabled until it is configured', async () => {
     render(<SyncScreen navigate={jest.fn()} />, { wrapper: Wrapper });
     // Without an endpoint and a token nothing may be uploaded.
@@ -183,6 +259,80 @@ describe('SyncScreen', () => {
     expect(
       screen.getByRole('button', { name: 'Back to menu', disabled: false })
     ).toBeTruthy();
+  });
+
+  it('uploads more than one batch in requests of at most 100 records', async () => {
+    const fetchMock = jest.fn(storedResponse);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const records = makeRecords(250);
+
+    await renderAndSync(records);
+
+    await waitFor(() =>
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Synced',
+        '250 of 250 record(s) uploaded and removed from the device.'
+      )
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(init.body).records.length).toBeLessThanOrEqual(100);
+    }
+    const marked = mockSDK.markSynced.mock.calls.flatMap(([ids]) => ids);
+    expect(marked).toEqual(records.map((r) => r.id));
+    expect(mockSDK.purgeSyncedRecords).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps earlier batches synced when a later batch fails', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockImplementationOnce(storedResponse)
+      .mockRejectedValueOnce(new Error('Network request failed'));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const records = makeRecords(250);
+
+    await renderAndSync(records);
+
+    await waitFor(() =>
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Sync failed',
+        '100 of 250 record(s) uploaded before the failure. Network request failed'
+      )
+    );
+    // Stops at the failed batch: the third batch is never sent, only the
+    // first batch is marked synced, and the rest stay pending.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mockSDK.markSynced).toHaveBeenCalledTimes(1);
+    expect(mockSDK.markSynced).toHaveBeenCalledWith(
+      records.slice(0, 100).map((r) => r.id)
+    );
+    // The pending list is reloaded even though the sync failed.
+    expect(mockSDK.getPendingRecords.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('marks only stored and duplicate records when some fail', async () => {
+    const records = makeRecords(3);
+    globalThis.fetch = jest.fn(async () =>
+      okResponse([
+        { id: records[0]!.id, status: 'stored' },
+        { id: records[1]!.id, status: 'duplicate' },
+        { id: records[2]!.id, status: 'failed' },
+      ])
+    ) as unknown as typeof fetch;
+
+    await renderAndSync(records);
+
+    await waitFor(() =>
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Synced with errors',
+        '2 of 3 record(s) uploaded and removed from the device. 1 will be retried.'
+      )
+    );
+    expect(mockSDK.markSynced).toHaveBeenCalledWith([
+      records[0]!.id,
+      records[1]!.id,
+    ]);
+    expect(mockSDK.purgeSyncedRecords).toHaveBeenCalledTimes(1);
   });
 });
 

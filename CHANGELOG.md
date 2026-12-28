@@ -7,6 +7,10 @@ versions may contain breaking changes.
 
 ## [Unreleased]
 
+- Example app: sync uploads pending records in sequential batches of 100
+  instead of one request, so a queue larger than the reference backend's
+  500-record per-request limit no longer fails outright; batches already
+  synced stay synced if a later batch fails.
 - Verification picks a clearly dominant face (largest, near the center, at
   least 1.5x the next) instead of returning `MULTIPLE_FACES` when no face box
   is passed. Enrollment is unchanged. On LFW, 6.3% of pairs are excluded
