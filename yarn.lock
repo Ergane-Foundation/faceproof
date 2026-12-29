@@ -3317,13 +3317,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@react-native-community/netinfo@npm:^11.4.1":
-  version: 11.5.2
-  resolution: "@react-native-community/netinfo@npm:11.5.2"
+"@react-native-community/netinfo@npm:^12.1.5":
+  version: 12.1.5
+  resolution: "@react-native-community/netinfo@npm:12.1.5"
   peerDependencies:
     react: "*"
     react-native: ">=0.59"
-  checksum: 10c0/d5301d7d8b363753b6980f5d17dc47ad4933fc46e4010aceb937c0f673b35a6648f259df930b2b48d99344a90ff7a187344486100c4874462d88545f1647bef5
+  checksum: 10c0/a06d0e09cb483cbf146fe44eb41af5f58e78432e7d0d8e47ec472eff6b8fef9ea664d4e5ca02b60d00ad5571a1b1d6b158d3d7272af62d5e86a9cabafc33faaf
   languageName: node
   linkType: hard
 
@@ -6911,7 +6911,7 @@ __metadata:
     "@react-native-community/cli": "npm:20.1.3"
     "@react-native-community/cli-platform-android": "npm:20.1.3"
     "@react-native-community/cli-platform-ios": "npm:20.1.3"
-    "@react-native-community/netinfo": "npm:^11.4.1"
+    "@react-native-community/netinfo": "npm:^12.1.5"
     "@react-native/babel-preset": "npm:0.85.3"
     "@react-native/jest-preset": "npm:0.85.3"
     "@react-native/metro-config": "npm:0.85.3"
